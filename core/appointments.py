@@ -36,7 +36,12 @@ def _get_conn():
 
 
 def book_appointment(patient_name: str, department: str, slot: str) -> dict:
+    patient_name = patient_name.strip()
+    if not patient_name or department not in DEPARTMENTS or slot not in SAMPLE_SLOTS:
+        return {"success": False, "message": "Choose a valid department, sample alias and time."}
     conn = _get_conn()
+    # Serialize the availability check and insert, including for existing demo databases.
+    conn.execute("BEGIN IMMEDIATE")
     # prevent double-booking the same slot+department
     existing = conn.execute(
         "SELECT id FROM appointments WHERE department = ? AND slot = ? AND status = 'confirmed'",
@@ -75,3 +80,4 @@ def available_slots(department: str) -> list[str]:
     }
     conn.close()
     return [s for s in SAMPLE_SLOTS if s not in booked]
+

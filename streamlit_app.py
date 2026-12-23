@@ -1,126 +1,206 @@
-"""
-Rasai AI — Universal Complaint, Query & Guidance Agent (Streamlit Cloud version)
-Run locally:  streamlit run streamlit_app.py
-"""
-
-import streamlit as st
+"""Run from the repository root with streamlit run streamlit_app.py."""
 import pandas as pd
+import streamlit as st
 
+from core.appointments import DEPARTMENTS, available_slots, book_appointment, list_appointments
 from core.classifier import classify_intent
+from core.llm_client import is_live
 from core.rag import VerticalKnowledgeBase
 from core.tickets import create_ticket, list_tickets, update_status
-from core.appointments import book_appointment, list_appointments, available_slots, DEPARTMENTS
-from core.llm_client import is_live
+from presentation import banner, theme
 
-st.set_page_config(page_title="Rasai AI", page_icon="🇵🇰", layout="wide")
+st.set_page_config(page_title="Rasai AI · Help desk", page_icon="💬", layout="wide")
+theme()
+state = st.session_state
 
 
 @st.cache_resource
-def load_knowledge_bases():
-    return {
-        "University / HEC": VerticalKnowledgeBase("data/university_docs"),
-        "Hospital": VerticalKnowledgeBase("data/hospital_docs"),
-    }
+def knowledge(service):
+    return VerticalKnowledgeBase(f"data/{service}_docs")
 
 
-KB = load_knowledge_bases()
-VERTICAL_TICKET_KEY = {"University / HEC": "university", "Hospital": "hospital"}
+def navigate(view):
+    state.view = view
 
-if "chat_history" not in st.session_state:
-    st.session_state.chat_history = []
 
-st.title("🇵🇰 Rasai AI — Universal Complaint, Query & Guidance Agent")
-live_note = ("🟢 Live LLM connected" if is_live()
-             else "🟡 Demo mode (no GROQ_API_KEY/GEMINI_API_KEY set — add one in Settings → Secrets for real answers)")
-st.caption(f"One AI engine, reused across sectors by swapping the knowledge base. — {live_note}")
+state.setdefault("view", "Ask Rasai")
+state.setdefault("my_tickets", [])
+state.setdefault("my_bookings", [])
+brand, choice = st.columns([2, 1], vertical_alignment="center")
+brand.markdown('<div class="brand"><b>R</b>Rasai AI<span>Service portal</span></div>',
+               unsafe_allow_html=True)
+vertical = choice.selectbox("Service", ["University / HEC", "Hospital"],
+                            label_visibility="collapsed", on_change=navigate, args=("Ask Rasai",))
+hospital = vertical == "Hospital"
+service = "hospital" if hospital else "university"
+history = state.setdefault(f"history_{service}", [])
+draft = f"draft_{service}"
+banner(hospital)
 
-vertical = st.sidebar.radio("Vertical (swap to prove one engine works for both)",
-                             ["University / HEC", "Hospital"])
-st.sidebar.markdown("---")
-st.sidebar.markdown("**Rasai AI** — built for the hackathon in 4 phases:\n"
-                     "1. Intent classification\n2. RAG-grounded answers\n"
-                     "3. Auto ticket generation\n4. Appointment booking")
+pages = [("Ask Rasai", "forum"), ("My tickets", "confirmation_number")]
+if hospital:
+    pages.append(("Appointments", "calendar_month"))
+for col, (name, icon) in zip(st.columns(len(pages)), pages):
+    col.button(name, type="primary" if state.view == name else "secondary",
+               icon=f":material/{icon}:", use_container_width=True, on_click=navigate, args=(name,))
 
-tab_chat, tab_tickets, tab_appts = st.tabs(["💬 Chat", "🎫 Ticket Dashboard", "📅 Appointments"])
+st.caption("Demo only · Use fictional information. No real requests or bookings are sent. "
+           + ("A configured AI provider may process messages." if is_live() else "Local policy search"))
+if notice := state.pop("notice", None):
+    st.success(notice)
 
-# ---------------- Chat tab ----------------
-with tab_chat:
-    for msg in st.session_state.chat_history:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
 
-    user_input = st.chat_input("Type your complaint, query, guidance request, or appointment request")
-    if user_input:
-        st.session_state.chat_history.append({"role": "user", "content": user_input})
+def respond(question, force_search=False):
+    result = {"intent": "query"} if force_search else classify_intent(question)
+    intent = result["intent"]
+    if intent == "complaint":
+        state[draft] = (question, result["priority"])
+        return {"answer": "Review your complaint below before creating a demo ticket."}
+    if intent == "appointment":
+        if hospital:
+            return {"answer": "Choose a department and a sample time in Appointments.", "booking": True}
+        return {"answer": "Sample appointments are available only in the Hospital service. Switch services above."}
+    return knowledge(service).answer(question)
+
+
+def show_conversation():
+    for message, response in history:
         with st.chat_message("user"):
-            st.markdown(user_input)
-
-        with st.spinner("Thinking..."):
-            result = classify_intent(user_input)
-            intent, priority = result["intent"], result["priority"]
-
-            if intent == "appointment":
-                reply = (f"**Intent detected: appointment** (priority: {priority})\n\n"
-                         "Head over to the **Appointments** tab to pick a department and time slot.")
-            elif intent in ("query", "guidance"):
-                kb = KB[vertical]
-                rag_result = kb.answer(user_input)
-                sources = ", ".join(rag_result["sources"]) if rag_result["sources"] else "no matching document"
-                reply = (f"**Intent: {intent}** (priority: {priority})\n\n"
-                         f"{rag_result['answer']}\n\n*Source: {sources}*")
-            else:
-                ticket = create_ticket(user_input, priority, VERTICAL_TICKET_KEY[vertical])
-                reply = (f"**Intent: complaint** (priority: {priority})\n\n"
-                         f"A ticket has been created:\n"
-                         f"- **Ticket #{ticket['id']}**\n"
-                         f"- Category: {ticket['category']}\n"
-                         f"- Routed to: {ticket['department']}\n"
-                         f"- Summary: {ticket['summary']}\n"
-                         f"- Status: pending\n\n"
-                         f"You can track this in the **Ticket Dashboard** tab.")
-
-        st.session_state.chat_history.append({"role": "assistant", "content": reply})
+            st.text(message)
         with st.chat_message("assistant"):
-            st.markdown(reply)
+            if response.get("mode"):
+                st.caption(response["mode"])
+            st.write(response["answer"])
+            if response.get("retrieved_chunks"):
+                with st.expander("View source passages"):
+                    for match in response["retrieved_chunks"]:
+                        st.caption(match["source"])
+                        st.text(match["text"])
+    if history and history[-1][1].get("booking"):
+        st.button("Choose a time", on_click=navigate, args=("Appointments",))
 
-# ---------------- Ticket Dashboard tab ----------------
-with tab_tickets:
-    st.markdown("Every complaint auto-generates a ticket here — category, routing department, priority, status.")
-    filter_choice = st.radio("Filter by vertical", ["All", "University / HEC", "Hospital"], horizontal=True)
-    vkey = None if filter_choice == "All" else VERTICAL_TICKET_KEY.get(filter_choice)
-    rows = list_tickets(vkey)
-    df = pd.DataFrame(rows, columns=["ID", "Vertical", "Category", "Department", "Summary", "Priority", "Status", "Created"])
-    st.dataframe(df, use_container_width=True, hide_index=True)
 
-    col1, col2 = st.columns([2, 1])
-    with col1:
-        resolve_id = st.number_input("Ticket ID to mark resolved", min_value=0, step=1)
-    with col2:
-        st.write("")  # spacing to align button with input
-        if st.button("Mark Resolved"):
-            if resolve_id:
-                update_status(int(resolve_id), "resolved")
+def chat():
+    examples = (["What are the OPD timings?", "When are lab reports ready?", "How do billing disputes work?"]
+                if hospital else ["How long do transcripts take?", "How is my scholarship verified?",
+                                  "How do I request a fee refund?"])
+    selected = None
+    if not history:
+        st.subheader("Popular questions")
+        for col, question in zip(st.columns(3), examples):
+            if col.button(question, use_container_width=True):
+                selected = question
+    show_conversation()
+    if draft in state:
+        message, priority = state[draft]
+        with st.form(f"review_{service}"):
+            edited = st.text_area("Complaint summary", message, max_chars=800)
+            st.caption(f"{vertical} · {priority.title()} priority · Stored in the demo database")
+            submit, cancel = st.columns(2)
+            if submit.form_submit_button("Create ticket", type="primary", use_container_width=True):
+                if edited.strip():
+                    ticket = create_ticket(edited.strip(), priority, service)
+                    state.my_tickets.append(ticket["id"])
+                    history[-1] = (edited.strip(), {"answer": f"Ticket #{ticket['id']} created. Track it in My tickets."})
+                    del state[draft]
+                    st.rerun()
+                else:
+                    st.warning("Enter a short summary.")
+            if cancel.form_submit_button("Discard draft", use_container_width=True):
+                del state[draft]
+                history.pop()
                 st.rerun()
-
-# ---------------- Appointments tab ----------------
-with tab_appts:
-    st.markdown("AI-assisted appointment booking — pick a department, see live-available slots, confirm.")
-    dept = st.selectbox("Department", DEPARTMENTS)
-    slots = available_slots(dept)
-    slot = st.selectbox("Available slot", slots) if slots else None
-    patient_name = st.text_input("Patient name")
-
-    if st.button("Book Appointment", type="primary"):
-        if not patient_name or not slot:
-            st.warning("Please enter your name and pick a slot.")
-        else:
-            result = book_appointment(patient_name, dept, slot)
-            if result["success"]:
-                st.success(result["message"])
+        return
+    with st.container(border=True):
+        st.subheader("Ask a question or report an issue")
+        mode = st.radio("Request type", ["Auto detect", "Search policies", "File complaint"],
+                        horizontal=True, label_visibility="collapsed", key=f"mode_{service}")
+        with st.form(f"question_{service}", clear_on_submit=True):
+            query = st.text_input("Your message", placeholder="Describe what you need help with…",
+                                  max_chars=800, label_visibility="collapsed")
+            send = st.form_submit_button("Continue", type="primary", use_container_width=True)
+    if selected or send:
+        question = selected or query.strip()
+        if not question:
+            st.warning("Type a message first.")
+            return
+        with st.spinner("Checking your request…"):
+            if mode == "File complaint" and not selected:
+                state[draft] = (question, "medium")
+                response = {"answer": "Review your complaint below before creating a demo ticket."}
             else:
-                st.error(result["message"])
+                response = respond(question, bool(selected) or mode == "Search policies")
+        history.append((question, response))
+        del history[:-20]
+        st.rerun()
+    if history and st.button("Clear conversation"):
+        history.clear()
+        st.rerun()
+
+
+def tickets():
+    st.subheader("My tickets")
+    rows = [r for r in list_tickets(service) if r[0] in state.my_tickets]
+    if not rows:
+        st.info("No tickets for this service in this session. Choose File complaint in Ask Rasai to start.")
+        return
+    headings = ["ID", "Service", "Category", "Department", "Summary", "Priority", "Status",
+                "Target", "Timeline", "Created"]
+    frame = pd.DataFrame(rows, columns=headings)
+    left, right = st.columns([2, 1])
+    term = left.text_input("Search tickets", placeholder="Number, department or summary").strip()
+    status = right.selectbox("Status", ["All", "Pending", "Resolved"])
+    if status != "All":
+        frame = frame[frame.Status == status.lower()]
+    if term and not frame.empty:
+        frame = frame[frame[["ID", "Department", "Summary"]].astype(str).agg(" ".join, axis=1)
+                      .str.contains(term, case=False, regex=False)]
+    if frame.empty:
+        st.info("No matching tickets. Try a different filter.")
+        return
+    st.dataframe(frame.drop(columns="Service"), hide_index=True, use_container_width=True)
+    pending = frame[frame.Status == "pending"]
+    if not pending.empty:
+        options = {r.ID: f"#{r.ID} · {r.Summary}" for r in pending.itertuples()}
+        chosen = st.selectbox("Select a ticket to resolve", list(options), format_func=options.get)
+        if st.button("Mark resolved", type="primary"):
+            update_status(chosen, "resolved")
+            state.notice = f"Ticket #{chosen} resolved."
             st.rerun()
 
-    appt_rows = list_appointments()
-    appt_df = pd.DataFrame(appt_rows, columns=["ID", "Patient", "Department", "Slot", "Status", "Booked At"])
-    st.dataframe(appt_df, use_container_width=True, hide_index=True)
+
+def appointments():
+    st.subheader("Sample appointments")
+    dept = st.selectbox("Department", DEPARTMENTS)
+    slots = available_slots(dept)
+    if slots:
+        with st.container(border=True):
+            alias = st.text_input("Fictional alias", max_chars=50, placeholder="Demo visitor")
+            # Bind the actual slot value to a button so stale pages cannot silently book another time.
+            st.caption("Select a time to confirm a sample booking. Times are illustrative.")
+            for i, col in enumerate(st.columns(3)):
+                for slot in slots[i::3]:
+                    if col.button(slot, key=f"book_{dept}_{slot}", use_container_width=True):
+                        result = book_appointment(alias, dept, slot)
+                        if result["success"]:
+                            state.my_bookings.append(result["id"])
+                            state.notice = result["message"]
+                            st.rerun()
+                        else:
+                            st.error(result["message"])
+    else:
+        st.info("No sample times remain for this department.")
+    rows = [r for r in list_appointments() if r[0] in state.my_bookings]
+    if rows:
+        st.subheader("My bookings")
+        st.dataframe(pd.DataFrame(rows, columns=["ID", "Alias", "Department", "Time", "Status", "Created"]),
+                     hide_index=True, use_container_width=True)
+
+
+if state.view == "Ask Rasai":
+    chat()
+elif state.view == "My tickets":
+    tickets()
+elif hospital:
+    appointments()
+st.caption("Only records created in this browser session are shown. Reloading may reset your view.")

@@ -9,9 +9,10 @@ institution's actual documents instead of the model guessing.
 
 import os
 import glob
+import re
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
-from core.llm_client import chat
+from core.llm_client import chat, is_live
 
 ANSWER_SYSTEM_PROMPT = """You are a helpdesk assistant. Answer the user's question using ONLY the
 CONTEXT provided below. If the context does not contain the answer, say clearly
@@ -22,8 +23,15 @@ Keep the answer short, plain-language, and cite which document snippet you used.
 
 
 def _chunk_text(text: str, chunk_size: int = 400) -> list[str]:
-    words = text.split()
-    return [" ".join(words[i:i + chunk_size]) for i in range(0, len(words), chunk_size)] or [text]
+    """Keep FAQ headings and paragraphs together, even in short documents."""
+    parts = re.split(r"\n\s*\n", text.strip())
+    chunks = []
+    for part in parts:
+        if len(parts) > 1 and part.isupper() and "SAMPLE DATA" in part:
+            continue
+        words = part.split()
+        chunks.extend(" ".join(words[i:i + chunk_size]) for i in range(0, len(words), chunk_size))
+    return chunks
 
 
 class VerticalKnowledgeBase:
@@ -58,11 +66,18 @@ class VerticalKnowledgeBase:
 
     def answer(self, query: str, top_k: int = 2) -> dict:
         retrieved = self.retrieve(query, top_k=top_k)
-        context = "\n\n".join(f"[{r['source']}] {r['text']}" for r in retrieved) or "(no relevant document found)"
+        if not retrieved:
+            return {
+                "answer": "I couldn't find that in the sample policies. Try another keyword or contact the department.",
+                "sources": [], "retrieved_chunks": [], "mode": "No match",
+            }
+        context = "\n\n".join(f"[{r['source']}] {r['text']}" for r in retrieved)
         prompt = f"CONTEXT:\n{context}\n\nQUESTION: {query}"
-        answer_text = chat(prompt=prompt, system=ANSWER_SYSTEM_PROMPT)
+        answer = chat(prompt=prompt, system=ANSWER_SYSTEM_PROMPT) if is_live() else ""
+        extract = not answer or answer.startswith("[Demo mode")
         return {
-            "answer": answer_text,
-            "sources": list({r["source"] for r in retrieved}),
+            "answer": retrieved[0]["text"] if extract else answer,
+            "sources": list(dict.fromkeys(r["source"] for r in retrieved)),
             "retrieved_chunks": retrieved,
+            "mode": "Closest policy excerpt" if extract else "AI answer",
         }

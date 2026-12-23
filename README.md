@@ -11,6 +11,16 @@ The prototype combines intent classification, document retrieval, LLM-backed ans
 
 > **Scope:** educational / hackathon prototype. It is not connected to a real university, HEC, hospital, appointment provider or institutional ticketing system. Sample documents and fixed appointment slots are used. Do not enter real patient, student or other sensitive personal data.
 
+## Quick tour
+
+Run `streamlit run streamlit_app.py` from the repository root after installing the requirements. The Streamlit app is the supported demo. The older Gradio entry point is separate.
+
+- **Ask Rasai** offers example questions, automatic intent detection, explicit policy search and a complaint form. Each service keeps its own last 20 exchanges.
+- **My tickets** shows records created in this session for the selected service. Review complaints before saving, search by number or text, filter by status and mark pending tickets resolved.
+- **Appointments** appears under Hospital. Enter a fictional alias and choose a time to confirm a simulated booking. SQLite serializes the availability check and insert.
+
+The interface filters records by session. Reloading can reset this view while the database retains the records and reserved times. This is a demo convenience, not authentication.
+
 ## Features
 
 ### 1. Intent classification
@@ -100,6 +110,8 @@ Intent
 ~~~text
 RASAI-AI/
 ├── streamlit_app.py
+├── presentation.py
+├── test_portal.py
 ├── core/
 │   ├── __init__.py
 │   ├── classifier.py
@@ -160,7 +172,7 @@ GROQ_API_KEY=your_groq_key
 GEMINI_API_KEY=your_gemini_key
 ~~~
 
-The client attempts configured providers and falls back to a deterministic offline stub if no working API backend is available. Offline mode is useful for checking the application flow, but the stub is not a real LLM and does not provide actual knowledge-grounded answers.
+The client attempts configured providers and falls back to a deterministic offline stub if no working API backend is available. For policy search the app displays the closest matching source passage when offline. An unmatched query receives a no-match message. Expand the source panel to inspect the retrieved text.
 
 For Streamlit hosting, add provider keys through the app's Secrets settings instead of committing them.
 
@@ -186,9 +198,11 @@ Example messages for the Hospital vertical:
 - What departments are available?
 - I want to book a cardiology appointment.
 
-Use the Ticket Dashboard and Appointments tabs to inspect the resulting sample records.
+Use My tickets and Appointments to inspect the resulting sample records.
 
 ## Evaluation
+
+Run `python -m unittest test_portal` for offline retrieval, booking and ticket regression tests. Tests use sample text and temporary SQLite databases.
 
 The classifier evaluation script uses a small held-out set defined in core/ml_classifier.py. Run:
 
@@ -204,7 +218,7 @@ The dataset is small and hand-curated. Treat reported accuracy as an internal pr
 - TF-IDF retrieval is a lightweight lexical/statistical approach; it is not a dense embedding-based vector database.
 - Classification examples are small and hand-labelled.
 - LLM responses depend on the configured provider, model availability and credentials.
-- Offline demo mode returns placeholder responses and must not be mistaken for live AI reasoning.
+- Offline policy results are text excerpts. Classification fallback and ticket metadata are simplified in this mode.
 - Tickets and appointments are local SQLite records. Streamlit-hosted local storage may be reset when the app restarts or redeploys.
 - Appointment slots are hard-coded samples, not live availability.
 - No institutional authentication, access control, backend integration, human escalation or production data retention is implemented.
